@@ -1,13 +1,13 @@
 # RapidPhotoFlow Backend API
 
-High-performance Node.js Fastify API with PostgreSQL and AI-powered image classification.
+High-performance Node.js Fastify API with PostgreSQL and CLIP-powered image classification.
 
 ## 🚀 Quick Start (No Docker Needed!)
 
 ### Prerequisites
 - Node.js 20+
 - PostgreSQL 14+
-- Redis (optional - for async queues)
+- Redis (optional - only for OpenAI Vision async queues, NOT required for CLIP)
 
 ### 1. Install Dependencies
 ```bash
@@ -21,9 +21,6 @@ CREATE DATABASE "rapidphotoflow-db";
 
 ### 3. Create `.env` File
 ```env
-# Required
-OPENAI_API_KEY=sk-your-key-here
-
 # Database
 DB_HOST=localhost
 DB_PORT=5432
@@ -37,7 +34,9 @@ PORT=3000
 CORS_ORIGIN=http://localhost:5173
 
 # Optional: Redis (DISABLED by default)
-# Uncomment both lines ONLY if you have Redis:
+# Only needed for OpenAI Vision async classification queues
+# CLIP classification runs synchronously and does NOT require Redis
+# Uncomment both lines ONLY if you want async OpenAI Vision processing:
 # ENABLE_REDIS=true
 # REDIS_URL=redis://localhost:6379
 ```
@@ -61,7 +60,7 @@ See [SETUP.md](./SETUP.md) for detailed instructions.
 
 - **Node.js** 20+ (with npm)
 - **PostgreSQL** 14+
-- **Redis** 7+ (for background queues)
+- **Redis** 7+ (OPTIONAL - only for OpenAI Vision async queues, NOT required for CLIP)
 
 ### Step 1: Install Dependencies
 
@@ -77,7 +76,11 @@ npm install
 CREATE DATABASE "rapidphotoflow-db";
 ```
 
-### Step 3: Setup Redis
+### Step 3: Setup Redis (OPTIONAL - Only for OpenAI Vision)
+
+**Note:** Redis is OPTIONAL and only used for async processing of OpenAI Vision classification. CLIP classification runs synchronously and does NOT require Redis.
+
+**Skip this step if you're only using CLIP classification.**
 
 **Windows (using WSL2):**
 ```bash
@@ -95,9 +98,6 @@ Download from: https://www.memurai.com/get-memurai
 Create a `.env` file in the project root:
 
 ```env
-# OpenAI API Key (required for AI classification)
-OPENAI_API_KEY=sk-your-openai-api-key
-
 # Database Configuration
 DB_HOST=localhost
 DB_PORT=5432
@@ -105,9 +105,11 @@ DB_NAME=rapidphotoflow-db
 DB_USER=postgres
 DB_PASSWORD=your-password
 
-# Redis (for background job queues)
-REDIS_URL=redis://localhost:6379
-ENABLE_CLASSIFICATION=true
+# Redis (OPTIONAL - only for OpenAI Vision async queues)
+# CLIP classification does NOT require Redis
+# Uncomment to enable async OpenAI Vision processing:
+# REDIS_URL=redis://localhost:6379
+# ENABLE_REDIS=true
 
 # JWT Secret
 JWT_SECRET=your-super-secret-jwt-key-change-in-production
@@ -164,9 +166,13 @@ src/
 │   ├── users/              # User management
 │   ├── photos/             # Photo management
 │   ├── uploads/            # High-performance uploads
-│   └── classification/     # AI Classification (OpenAI Vision)
-│       ├── ai/             # OpenAI Vision service
-│       ├── queue/          # BullMQ job queue
+│   └── classification/     # AI Classification
+│       ├── ai/             # Classification services
+│       │   ├── clip-classification.service.ts  # CLIP (synchronous)
+│       │   └── openai-vision.service.ts        # OpenAI Vision
+│       ├── queue/          # BullMQ queue (OPTIONAL - only for OpenAI Vision)
+│       │   └── classification.queue.ts
+│       ├── clip-classification.routes.ts
 │       └── ...
 │
 ├── shared/                 # Shared utilities
@@ -202,12 +208,23 @@ src/
 | POST | `/api/v1/uploads/batch` | Batch upload (1000+ images) |
 | GET | `/api/v1/uploads/stats` | Get upload queue stats |
 
-### AI Classification
+### CLIP Classification
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/v1/classification/classify` | Classify single photo |
-| POST | `/api/v1/classification/batch` | Batch classify photos |
-| POST | `/api/v1/classification/classify-all` | Classify all unclassified |
+| POST | `/api/v1/clip-classify/photo/:photoId` | Classify single photo using CLIP |
+| POST | `/api/v1/clip-classify/batch` | Batch classify photos using CLIP |
+| POST | `/api/v1/clip-classify/classify-folder` | Classify all photos in upload folder |
+| GET | `/api/v1/clip-classify/stats` | Get CLIP classification statistics |
+| GET | `/api/v1/clip-classify/photos-by-category/:category` | Get photos by category (public) |
+
+### Legacy AI Classification (OpenAI Vision - Optional)
+**Note:** OpenAI Vision classification uses Redis/BullMQ for async processing (optional). If Redis is not available, it falls back to synchronous processing.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/v1/classification/classify` | Classify single photo (uses queue if Redis enabled) |
+| POST | `/api/v1/classification/batch` | Batch classify photos (uses queue if Redis enabled) |
+| POST | `/api/v1/classification/classify-all` | Classify all unclassified (uses queue if Redis enabled) |
 | GET | `/api/v1/classification/stats` | Get classification stats |
 | GET | `/api/v1/classification/:photoId` | Get classification result |
 
@@ -217,11 +234,11 @@ src/
 
 | Script | Description |
 |--------|-------------|
-| `npm run dev` | Development server (works with or without Redis) |
+| `npm run dev` | Development server (works without Redis - CLIP runs synchronously) |
 | `npm run build` | Build TypeScript for production |
 | `npm start` | Start production server |
 | `npm run seed` | Seed database with demo data |
-| `npm run check:redis` | Check if Redis is available (optional) |
+| `npm run check:redis` | Check if Redis is available (optional - only for OpenAI Vision) |
 
 ---
 
@@ -234,9 +251,30 @@ src/
 
 ---
 
-## 🤖 AI Classification Categories
+## 🤖 CLIP Image Classification
 
-The AI can classify images into these categories:
+RapidPhotoFlow uses **CLIP (Contrastive Language-Image Pre-Training)** for intelligent image classification. CLIP is a zero-shot image classification model that can categorize images without requiring training on specific datasets.
+
+### Features
+- **Zero-shot classification**: No training required, works out of the box
+- **Fast processing**: Local inference using `@xenova/transformers`
+- **Synchronous processing**: Runs directly in the API process (no Redis/BullMQ needed)
+- **Accurate categorization**: Uses vision-language understanding
+- **Automatic organization**: Automatically organizes photos into category folders
+
+### Model Details
+- **Model**: `Xenova/clip-vit-base-patch32`
+- **Pipeline**: Zero-shot image classification
+- **Quantized**: Yes (optimized for performance)
+- **Processing**: Synchronous (no background queues required)
+
+### Redis/BullMQ Status
+- **CLIP**: Does NOT require Redis - runs synchronously
+- **OpenAI Vision**: Optionally uses Redis/BullMQ for async processing (disabled by default)
+
+## 📋 Classification Categories
+
+CLIP can classify images into these categories:
 
 | Category | Emoji | Description |
 |----------|-------|-------------|
@@ -268,14 +306,21 @@ The AI can classify images into these categories:
 └─────────────┘     └──────┬──────┘     └─────────────┘
                            │
                            ▼
+                    ┌─────────────┐
+                    │    CLIP     │
+                    │   Model     │
+                    │ (@xenova/   │
+                    │transformers)│
+                    │             │
+                    │ (Synchronous│
+                    │  Processing)│
+                    └─────────────┘
+
+Optional (only for OpenAI Vision):
                     ┌─────────────┐     ┌─────────────┐
                     │    Redis    │────▶│   BullMQ    │
                     │   (Queue)   │     │   Worker    │
-                    └─────────────┘     └──────┬──────┘
-                                               │
-                                               ▼
-                                        ┌─────────────┐
-                                        │   OpenAI    │
-                                        │   Vision    │
-                                        └─────────────┘
+                    └─────────────┘     └─────────────┘
 ```
+
+**Note:** CLIP classification runs synchronously and does NOT require Redis/BullMQ. Redis/BullMQ is only used for async processing of OpenAI Vision classification (optional feature).
